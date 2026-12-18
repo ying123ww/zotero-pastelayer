@@ -1,24 +1,47 @@
-# PasteLayer 图片批注
+# PasteLayer for Zotero
 
-适用于 Windows 上的 Zotero 10.0.11。安装包为 PasteLayer.xpi。
+**English** · [简体中文](README.zh-CN.md)
 
-## 使用
+Paste a screenshot directly onto a PDF or a saved web page in Zotero. You can move it, stretch it, and export a copy with the image in place.
 
-1. 在 Zotero 的「工具 → 插件」窗口点击齿轮，选择从文件安装插件，选中 XPI。
-2. 打开 PDF 或 HTML 网页快照，在 Windows 中复制图片本身，例如用 Win + Shift + S 截图。
-3. 将鼠标移至阅读器主视图的目标位置，按 Ctrl + V。图片左上角对齐鼠标，靠近边缘时会向内调整。若焦点在搜索框或批注编辑器，请先单击页面。
-4. 拖动图片改变位置，选中后拖右下角蓝色手柄等比缩放。点击红色 × 或按 Delete 删除图片批注。松开鼠标即保存。
-5. 点击阅读器工具栏「导出图片版」，选择新文件。PDF 中图片成为页面内容。HTML 快照将图片嵌入单个 HTML 文件。导出只叠加本插件图片，原文档中的其他 Zotero 批注不会额外合并。
+[Download PasteLayer 1.1.0](./PasteLayer.xpi?raw=true) · Tested on Windows with Zotero 10.0.11
 
-## 数据与同步
+## Install or update
 
-每张图片对应一个 Zotero 原生笔记批注，位置在 annotationPosition.pasteLayer 中。图片存为一条 PasteLayer 笔记的 PNG 附件。有父条目时笔记归到相同条目下，否则作为独立笔记。删除图片批注会保留这条笔记作为备份，确认无用后可手动移至回收站。保留图片批注时请勿删除对应笔记或图片附件。
+1. Save **PasteLayer.xpi** to your computer.
+2. In Zotero, open **Tools → Plugins**. Click the gear and choose **Install Plugin From File…**.
+3. Select the XPI file. To update, repeat these steps with the new file. Updates are manual.
 
-在其他设备上安装同一插件，开启 Zotero 数据和附件同步，并下载图片附件。其他阅读器只能看到原生批注和笔记。验证覆盖本地保存、重启和同步前 JSON 序列化，未验证服务器往返和多设备冲突处理。
+## Paste your first screenshot
 
-## 限制
+1. Open a PDF or an HTML snapshot in Zotero. Click the page to focus the reader.
+2. Press **Win + Shift + S** and capture part of your screen.
+3. Point to where you want the image’s top-left corner and press **Ctrl + V**. Near the page edge, the image shifts inward to fit.
 
-- 支持主阅读视图。快照按文档 CSS 像素定位，窗口宽度、字体或网页重排可能改变图片与文字的相对位置。建议使用自包含的 UTF-8 HTML 快照，外链资源和相对路径不会被重新打包。
-- PDF 导出使用随包附带的 pdf-lib 1.17.1（MIT，见 LICENSE.md），不支持加密文件。旋转页面、数字签名和大文件未做专项验证。建议始终另存副本。
-- 插件使用 Zotero 内部阅读器接口。清单的更新地址使用保留的 .invalid 域名，升级需手动安装新版本。
-- 本地构建需 PowerShell 7 和 Node.js。在本目录运行 pwsh -File ./build.ps1。无需联网。
+Click the image to show the blue handles. Zotero saves your changes when you release the mouse.
+
+| To | Do this |
+| --- | --- |
+| Move the image | Drag the middle of the image. |
+| Change only the width | Drag the left or right handle. The opposite edge stays put. |
+| Change only the height | Drag the top or bottom handle. The opposite edge stays put. |
+| Keep the current proportions | Drag the bottom-right corner. |
+| Remove the image from the page | Click the red **×** or press **Delete** while the image is selected. |
+
+If pasting does nothing, click the page to leave the search box or note editor. Use the main reading pane and copy the image itself. Copying a file name or link won’t work.
+
+## Export a copy
+
+Click **导出图片版** (Export with images) on the reader toolbar and choose a new file name. A PDF stays a PDF. A snapshot becomes an HTML file with the pasted images embedded. The export adds PasteLayer images only. Other Zotero annotations stay in Zotero.
+
+Encrypted PDFs are unsupported. For snapshots, use a self-contained UTF-8 page. The exporter doesn’t bundle linked files. Text may shift relative to images when the window width or font changes.
+
+## Find your images on another computer
+
+Install PasteLayer on both computers, enable Zotero data and file syncing, and download the attachments. Each image’s position and size are saved in a Zotero annotation. The picture is stored as a PNG attachment to a **PasteLayer** note. Keep that note and its attachment while you use the picture.
+
+Removing an image from the page leaves the note as a backup. You can move it to the trash if you no longer need it. Local reopening has been tested. Sync between devices still needs verification.
+
+## Build and tests
+
+Run `pwsh -File ./build.ps1` with PowerShell 7 and Node.js. The bundled [pdf-lib](LICENSE.md) version is 1.17.1. See the [test report in Chinese](TESTING.md).

@@ -183,8 +183,8 @@ function session(r,v) {
     if(selected) selected.style.outline="";
     selected=el;
     for(let n of nodes.values()) {
-      n.lastChild.style.display=n===el?'block':'none';
-      n.children[1].style.display=n===el?'block':'none';
+      for(let control of n.querySelectorAll('button,[data-resize]'))
+        control.style.display=n===el?'block':'none';
     }
     if(el) el.style.outline="2px solid #287bd4";
   }
@@ -196,7 +196,18 @@ function session(r,v) {
     del.textContent="×";del.title="删除图片";
     del.style.cssText="all:initial;position:absolute;right:0;top:0;width:21px;height:21px;border-radius:50%;background:#bd3434;color:white;cursor:pointer;text-align:center;font:18px/20px sans-serif";
     handle.style.cssText="all:initial;position:absolute;right:-3px;bottom:-3px;width:14px;height:14px;border-radius:3px;background:#287bd4;cursor:nwse-resize";
-    handle.dataset.resize='yes';el.append(img,del,handle);
+    el.append(img,del);
+    for(let side of ["left","right","top","bottom"]) {
+      let grip=create("div"), horizontal=side==="left" || side==="right";
+      grip.dataset.resize=side;
+      grip.title=horizontal?"调整宽度":"调整高度";
+      grip.style.cssText="all:initial;display:none;position:absolute;background:#287bd4;border-radius:4px;box-shadow:0 0 0 1px white;"+
+        side+":-4px;"+(horizontal
+          ?"top:50%;transform:translateY(-50%);width:10px;height:18px;cursor:ew-resize"
+          :"left:50%;transform:translateX(-50%);width:18px;height:10px;cursor:ns-resize");
+      el.append(grip);
+    }
+    handle.dataset.resize="corner";handle.title="等比缩放";el.append(handle);
     handle.style.display=del.style.display='none';
     function load() {
       imageBytes(item,g).then(bytes=>{img.src=dataURL(bytes);}).catch(e=>{
@@ -211,15 +222,27 @@ function session(r,v) {
       select(el);
       if(e.target.localName==='button') {removeRecord(a).catch(fail);return;}
       let f=frame(v,g.page);
-      drag={el,id:e.pointerId,f,box:f.project(g),x:e.clientX,y:e.clientY,resize:e.target.dataset?.resize==='yes'};
+      drag={el,id:e.pointerId,f,box:f.project(g),x:e.clientX,y:e.clientY,resize:e.target.dataset?.resize};
       if(e.isTrusted)el.setPointerCapture(e.pointerId);
     };
     el.onpointermove=e=>{
       if(drag?.el!==el || drag.id!==e.pointerId)return;
       e.stopPropagation();
       let {f,box,resize}=drag,[x,y,b,h]=box,dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-      if(resize) {
-        let k=clamp(1+(dx*b+dy*h)/(b*b+h*h),Math.min(1,32/b),Math.min((f.width-x)/b,(f.height-y)/h));
+      if(resize==="left") {
+        let right=x+b;
+        x=clamp(x+dx,0,right-Math.min(b,40));
+        b=right-x;
+      } else if(resize==="right") {
+        b=clamp(b+dx,Math.min(b,40),f.width-x);
+      } else if(resize==="top") {
+        let bottom=y+h;
+        y=clamp(y+dy,0,bottom-Math.min(h,40));
+        h=bottom-y;
+      } else if(resize==="bottom") {
+        h=clamp(h+dy,Math.min(h,40),f.height-y);
+      } else if(resize==="corner") {
+        let k=clamp(1+(dx*b+dy*h)/(b*b+h*h),Math.min(1,40/Math.min(b,h)),Math.min((f.width-x)/b,(f.height-y)/h));
         b*=k;h*=k;
       } else {
         x=clamp(x+dx,0,f.width-b);y=clamp(y+dy,0,f.height-h);
@@ -319,7 +342,3 @@ function shutdown() {
 }
 function install(){}
 function uninstall(){}
-
-
-
-
