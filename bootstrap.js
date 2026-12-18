@@ -1,0 +1,325 @@
+var sessions = new Map(), timer, baseURI, lib;
+const Z = Zotero;
+const clamp = (x,a,b) => Math.max(a,Math.min(x,b));
+const lookup = (item,key) => Z.Items.getByLibraryAndKey(item.libraryID,key);
+const fail = e => {
+  Z.logError(e);
+  Services.prompt.alert(Z.getMainWindow(),"PasteLayer",String(e.message || e));
+};
+
+function clipboardPNG(win) {
+  let t = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+  t.init(null);
+  t.addDataFlavor("image/png");
+  Services.clipboard.getData(t, Ci.nsIClipboard.kGlobalClipboard, win.browsingContext);
+  let out = {};
+  try { t.getTransferData("image/png",out); } catch { return null; }
+  let input = out.value?.QueryInterface(Ci.nsIInputStream);
+  if (!input) return null;
+  let stream = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+  stream.setInputStream(input);
+  try { return new Uint8Array(stream.readByteArray(stream.available())); }
+  finally { stream.close(); }
+}
+
+function dataURL(bytes) {
+  let s = "";
+  for (let i=0;i<bytes.length;i+=16384) s+=String.fromCharCode(...bytes.subarray(i,i+16384));
+  return "data:image/png;base64,"+btoa(s);
+}
+
+function records(item) {
+  let list = [];
+  for (let a of item.getAnnotations()) {
+    if (a.annotationType!=="note" || !a.annotationPosition?.includes('"pasteLayer"')) continue;
+    let p = JSON.parse(a.annotationPosition);
+    if (p?.pasteLayer?.version===1 && !a.deleted && ["x","y","w","h"].every(k=>Number.isFinite(p.pasteLayer[k]))) list.push({a,p,g:p.pasteLayer});
+  }
+  return list;
+}
+
+async function imageBytes(item,g) {
+  let img = lookup(item,g.image), note = lookup(item,g.note);
+  if (!note?.isNote() || !img?.isEmbeddedImageAttachment() || img.parentID!==note.id
+      || img.attachmentContentType!=="image/png" || note.deleted || img.deleted)
+    throw Error("找不到图片笔记，请检查同步。");
+  let path = await img.getFilePathAsync();
+  if (!path) throw Error("图片附件尚未下载，请先同步附件。");
+  return IOUtils.read(path);
+}
+
+// PDF geometry is stored in PDF user space. Snapshot coordinates are CSS pixels.
+function frame(v,page) {
+  let w=v._iframeWindow, d=w.document;
+  if (page==null) {
+    let el=d.documentElement;
+    return {el, width:el.clientWidth,height:el.scrollHeight,
+      point:(x,y)=>[x+w.scrollX,y+w.scrollY],
+      project:g=>[g.x,g.y,g.w,g.h], store:box=>box};
+  }
+  let pv=w.PDFViewerApplication.pdfViewer.getPageView(page);
+  if (!pv?.viewport || !pv.div.clientWidth) return null;
+  let el=pv.div, vp=pv.viewport, width=el.clientWidth,height=el.clientHeight;
+  let sx=width/vp.width, sy=height/vp.height;
+  function rect([x,y],[u,v]) {
+    return [Math.min(x,u),Math.min(y,v),Math.abs(u-x),Math.abs(v-y)];
+  }
+  return {el,width,height,
+    point(x,y) {
+      let b=el.getBoundingClientRect();
+      return [x-b.left-el.clientLeft,y-b.top-el.clientTop];
+    },
+    project(g) {
+      let pt=(x,y)=>vp.convertToViewportPoint(x,y).map((n,i)=>n*(i?sy:sx));
+      return rect(pt(g.x,g.y),pt(g.x+g.w,g.y+g.h));
+    },
+    store([x,y,a,b]) {
+      return rect(vp.convertToPdfPoint(x/sx,y/sy),vp.convertToPdfPoint((x+a)/sx,(y+b)/sy));
+    }};
+}
+function position(g) {
+  return g.page==null ? {type:"CssSelector",value:"body > :first-child",pasteLayer:g}
+    : {pageIndex:g.page,rects:[[g.x,g.y+g.h-12,g.x+12,g.y+g.h]],pasteLayer:g};
+}
+function order(g) {
+  return g.page==null ? String(Math.round(g.y)).padStart(8,"0")
+    : String(g.page).padStart(5,"0")+"|000000|00000";
+}
+
+async function insert(item,v,page,x,y,bytes) {
+  if (!item.isEditable() || !item.library.filesEditable) throw Error("此文库没有写入权限。");
+  let f=frame(v,page), [left,top]=f.point(x,y);
+  let img=Z.getMainWindow().document.createElementNS("http://www.w3.org/1999/xhtml","img");
+  img.src=dataURL(bytes);
+  await img.decode();
+  let k=Math.min(1,320/img.naturalWidth,f.width/img.naturalWidth,f.height/img.naturalHeight);
+  let w=img.naturalWidth*k,h=img.naturalHeight*k;
+  let box=f.store([clamp(left,0,f.width-w),clamp(top,0,f.height-h),w,h]);
+  let note=new Z.Item("note");
+  note.libraryID=item.libraryID;
+  if (item.parentID) note.parentID=item.parentID;
+  note.setNote("<p>PasteLayer · "+item.key+"</p>");
+  await note.saveTx({skipSelect:true});
+  try {
+    let file=await Z.Attachments.importEmbeddedImage({
+      blob:new Blob([bytes],{type:"image/png"}),parentItemID:note.id,saveOptions:{skipSelect:true}
+    });
+    note.setNote('<div data-schema-version="9"><p>PasteLayer · '+item.key+'</p><p><img data-attachment-key="'+file.key+'" width="320"></p></div>');
+    await note.saveTx({skipSelect:true});
+    let g={version:1,note:note.key,image:file.key,page,x:box[0],y:box[1],w:box[2],h:box[3]};
+    return await Z.Annotations.saveFromJSON(item,{key:Z.Utilities.generateObjectKey(),type:"note",
+      comment:"📎 PasteLayer",color:"#2ea8e5",pageLabel:page==null?"":String(page+1),
+      sortIndex:order(g),position:position(g)});
+  } catch(e) {
+    note.deleted=true;
+    await note.saveTx();
+    throw e;
+  }
+}
+
+async function removeRecord(a) {
+  // Keep the backing note recoverable, even if the user has edited it.
+  await a.eraseTx();
+}
+
+async function exportCopy(item,path) {
+  let list=records(item);
+  if (!list.length) throw Error("当前文档没有粘贴图片。");
+  let original=await item.getFilePathAsync();
+  if (!original || original.toLowerCase()===path.toLowerCase()) throw Error("请选择新的导出文件。");
+  if (item.isPDFAttachment()) {
+    if (!lib) {
+      let scope={Uint8Array,ArrayBuffer,setTimeout,clearTimeout,TextDecoder,TextEncoder};
+      Services.scriptloader.loadSubScript(baseURI+"pdf-lib.min.js",scope);
+      lib=scope.PDFLib;
+    }
+    const Bytes=lib.PDFHexString.of("00").asBytes().constructor;
+    let pdf=await lib.PDFDocument.load(new Bytes(await IOUtils.read(original)));
+    for (let {g} of list) {
+      let image=await pdf.embedPng(new Bytes(await imageBytes(item,g)));
+      pdf.getPage(g.page).drawImage(image,{x:g.x,y:g.y,width:g.w,height:g.h});
+    }
+    await IOUtils.write(path,await pdf.save(),{tmpPath:path+"."+Z.Utilities.generateObjectKey()+".part"});
+  } else {
+    let source=await IOUtils.readUTF8(original);
+    let doc=new DOMParser().parseFromString(source,"text/html");
+    for (let {g} of list) {
+      let img=doc.createElement("img");
+      img.src=dataURL(await imageBytes(item,g));
+      img.style.cssText="position:absolute!important;z-index:2147483646!important;max-width:none!important;"+
+        ["left","top","width","height"].map((n,i)=>n+":"+[g.x,g.y,g.w,g.h][i]+"px!important").join(";");
+      doc.documentElement.append(img);
+    }
+    await IOUtils.writeUTF8(path,"<!doctype html>\n"+doc.documentElement.outerHTML,{tmpPath:path+"."+Z.Utilities.generateObjectKey()+".part"});
+  }
+}
+
+async function pick(item) {
+  let fp=Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+  fp.init(Z.getMainWindow().browsingContext,"导出含图片的副本",Ci.nsIFilePicker.modeSave);
+  let ext=item.isPDFAttachment()?"pdf":"html";
+  fp.defaultExtension=ext;
+  fp.defaultString=item.attachmentFilename.replace(/\.[^.]+$/,"")+"-PasteLayer."+ext;
+  fp.appendFilter(ext.toUpperCase(),"*."+ext);
+  let result=await new Promise(resolve=>fp.open(resolve));
+  if (result!==Ci.nsIFilePicker.returnCancel) await exportCopy(item,fp.file.path);
+}
+
+
+function place(el,[x,y,w,h]) {
+  Object.assign(el.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px"});
+}
+
+function session(r,v) {
+  let item=r._item, w=v._iframeWindow,d=w.document, outer=r._iframeWindow.document;
+  let pdf=r._type==="pdf", nodes=new Map(), cursor, selected, drag, closed=false;
+  let create=(tag,doc=d)=>doc.createElementNS("http://www.w3.org/1999/xhtml",tag);
+  let button=create("button",outer);
+  button.title="导出含粘贴图片的副本";
+  button.textContent="导出图片版";
+  button.style.cssText="font:inherit;font-size:12px;white-space:nowrap;padding:4px 8px;border-radius:5px;background:#2469b4;color:white;cursor:pointer;width:auto";
+  button.onclick=()=>pick(item).catch(fail);
+  function select(el) {
+    if(selected) selected.style.outline="";
+    selected=el;
+    for(let n of nodes.values()) {
+      n.lastChild.style.display=n===el?'block':'none';
+      n.children[1].style.display=n===el?'block':'none';
+    }
+    if(el) el.style.outline="2px solid #287bd4";
+  }
+  function make(rec) {
+    let {a,g}=rec,el=create("div"),img=create("img"),del=create("button"),handle=create("div");
+    el.style.cssText="all:initial;position:absolute;z-index:2147483600;cursor:move;user-select:none;touch-action:none;display:block;pointer-events:auto";
+    img.style.cssText="all:initial;display:block;width:100%;height:100%;pointer-events:none";
+    img.alt="等待图片同步";
+    del.textContent="×";del.title="删除图片";
+    del.style.cssText="all:initial;position:absolute;right:0;top:0;width:21px;height:21px;border-radius:50%;background:#bd3434;color:white;cursor:pointer;text-align:center;font:18px/20px sans-serif";
+    handle.style.cssText="all:initial;position:absolute;right:-3px;bottom:-3px;width:14px;height:14px;border-radius:3px;background:#287bd4;cursor:nwse-resize";
+    handle.dataset.resize='yes';el.append(img,del,handle);
+    handle.style.display=del.style.display='none';
+    function load() {
+      imageBytes(item,g).then(bytes=>{img.src=dataURL(bytes);}).catch(e=>{
+        el.title=e.message;
+        if(!closed && nodes.get(a.key)===el) setTimeout(()=>{if(!closed && nodes.get(a.key)===el)load()},10000);
+      });
+    }
+    load();
+    el.onpointerdown=e=>{
+      e.stopPropagation();e.preventDefault();
+      if(e.button!==0 || !a.isEditable())return;
+      select(el);
+      if(e.target.localName==='button') {removeRecord(a).catch(fail);return;}
+      let f=frame(v,g.page);
+      drag={el,id:e.pointerId,f,box:f.project(g),x:e.clientX,y:e.clientY,resize:e.target.dataset?.resize==='yes'};
+      if(e.isTrusted)el.setPointerCapture(e.pointerId);
+    };
+    el.onpointermove=e=>{
+      if(drag?.el!==el || drag.id!==e.pointerId)return;
+      e.stopPropagation();
+      let {f,box,resize}=drag,[x,y,b,h]=box,dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(resize) {
+        let k=clamp(1+(dx*b+dy*h)/(b*b+h*h),Math.min(1,32/b),Math.min((f.width-x)/b,(f.height-y)/h));
+        b*=k;h*=k;
+      } else {
+        x=clamp(x+dx,0,f.width-b);y=clamp(y+dy,0,f.height-h);
+      }
+      place(el,drag.next=[x,y,b,h]);
+    };
+    el.onpointerup=e=>{
+      if(drag?.el!==el || drag.id!==e.pointerId)return;
+      e.stopPropagation();
+      let {next,f}=drag;drag=null;
+      if(!next)return;
+      [g.x,g.y,g.w,g.h]=f.store(next);
+      a.annotationPosition=JSON.stringify(position(g));
+      a.annotationSortIndex=order(g);
+      a.saveTx({skipSelect:true}).catch(fail);
+    };
+    el.onpointercancel=()=>{drag=null;};
+    el.onclick=e=>e.stopPropagation();
+    return el;
+  }
+  function refresh() {
+    if(!button.isConnected) outer.querySelector(".toolbar .end")?.prepend(button);
+    let keep=new Set();
+    for(let rec of records(item)) {
+      let {a,g}=rec,f=frame(v,g.page);
+      if(!f)continue;
+      keep.add(a.key);
+      let el=nodes.get(a.key);
+      if(drag?.el===el && el)continue;
+      if(!el || el.dataset.pos!==a.annotationPosition) {
+        let was=el && selected===el;
+        el?.remove();el=make(rec);nodes.set(a.key,el);el.dataset.pos=a.annotationPosition;
+        if(was)select(el);
+      }
+      if(el.parentNode!==f.el) f.el.append(el);
+      place(el,f.project(g));
+    }
+    for(let [id,n] of nodes)if(!keep.has(id)){if(selected===n)select(null);n.remove();nodes.delete(id);}
+  }
+  function move(e) {
+    let p=e.target.closest?.(".page[data-page-number]");
+    cursor=pdf&&!p?null:[pdf?Number(p.dataset.pageNumber)-1:null,e.clientX,e.clientY];
+  }
+  function down(e) {if(!selected?.contains(e.target))select(null);}
+  function key(e) {
+    if(!e.isTrusted || e.defaultPrevented || e.repeat || e.target.isContentEditable || e.target.closest?.("input,textarea,[contenteditable=true]"))return;
+    if(selected && (e.key==="Delete" || e.key==="Backspace")) {
+      e.preventDefault();e.stopPropagation();
+      let a=records(item).find(({a})=>nodes.get(a.key)===selected)?.a;
+      if(a?.isEditable())removeRecord(a).catch(fail);
+    }
+    if(!cursor || !e.ctrlKey || e.altKey || e.shiftKey || e.code!=="KeyV")return;
+    try {
+      let bytes=clipboardPNG(w);
+      if(!bytes)return;
+      e.preventDefault();e.stopPropagation();
+      insert(item,v,...cursor,bytes).then(refresh).catch(fail);
+    } catch(err){fail(err);}
+  }
+  d.addEventListener("pointermove",move,true);
+  d.addEventListener("pointerdown",down,true);
+  w.addEventListener("keydown",key,true);
+  outer.addEventListener("keydown",key,true);
+  return {v,d,refresh,close(){
+    closed=true;button.remove();
+    for(let el of nodes.values())el.remove();
+    d.removeEventListener("pointermove",move,true);
+    d.removeEventListener("pointerdown",down,true);
+    w.removeEventListener("keydown",key,true);
+    outer.removeEventListener("keydown",key,true);
+  }};
+}
+
+function scan() {
+  let readers=Z.Reader._readers;
+  for(let [r,s] of sessions)if(!readers.includes(r) || s.v!==r._internalReader?._primaryView || s.d!==s.v._iframeWindow?.document){
+    sessions.delete(r);try{s.close()}catch{}
+  }
+  for(let r of readers)try{
+    if(!["pdf","snapshot"].includes(r._type))continue;
+    let v=r._internalReader?._primaryView;
+    if(!v?._iframeWindow?.document.body)continue;
+    if(!sessions.has(r))sessions.set(r,session(r,v));
+    sessions.get(r).refresh();
+  }catch(e){Z.logError(e)}
+}
+async function startup({rootURI}) {
+  baseURI=rootURI;
+  await Z.initializationPromise;
+  timer=setInterval(scan,500);
+  scan();
+}
+function shutdown() {
+  clearInterval(timer);
+  for(let s of sessions.values())try{s.close()}catch{}
+  sessions.clear();
+}
+function install(){}
+function uninstall(){}
+
+
+
+
