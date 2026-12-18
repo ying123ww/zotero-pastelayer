@@ -4,7 +4,7 @@
 
 Paste a screenshot directly onto a PDF or a saved web page in Zotero. You can move it, stretch it, and export a copy with the image in place.
 
-[Download PasteLayer 1.1.0](./PasteLayer.xpi?raw=true) · Tested on Windows with Zotero 10.0.11
+[Download PasteLayer 1.2.0](./PasteLayer.xpi?raw=true) · Tested on Windows with Zotero 10.0.11
 
 ## Install or update
 
@@ -34,7 +34,7 @@ If pasting does nothing, click the page to leave the search box or note editor. 
 
 Click **导出图片版** (Export with images) on the reader toolbar and choose a new file name. A PDF stays a PDF. A snapshot becomes an HTML file with the pasted images embedded. The export adds PasteLayer images only. Other Zotero annotations stay in Zotero.
 
-Encrypted PDFs are unsupported. For snapshots, use a self-contained UTF-8 page. The exporter doesn’t bundle linked files. Text may shift relative to images when the window width or font changes.
+Encrypted PDFs are unsupported. For snapshots, use a self-contained UTF-8 page. The exporter doesn’t bundle linked files. Images zoom with the page. On snapshots, PasteLayer tracks a nearby block when possible. Text wrapping inside that block can still shift individual lines. For older images, set zoom to 100% and drag the image into place once to save its anchor.
 
 ## Find your images on another computer
 

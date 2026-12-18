@@ -49,13 +49,53 @@ async function imageBytes(item,g) {
 }
 
 // PDF geometry is stored in PDF user space. Snapshot coordinates are CSS pixels.
+// Anchor to a nearby block, so line wrapping above it can move the picture.
+function blockAt(d,x,y) {
+  for(let n of d.elementsFromPoint(x,y)) {
+    if(!d.body.contains(n) || n===d.body || n.closest("#annotation-overlay,[data-pos]"))continue;
+    let style=d.defaultView.getComputedStyle(n);
+    if(style.display==="inline" || ["fixed","sticky"].includes(style.position))continue;
+    let path=[];
+    while(n && n!==d.body && path.length<32) {
+      let parent=n.parentElement;
+      if(!parent)break;
+      path.unshift(Array.prototype.indexOf.call(parent.children,n));
+      n=parent;
+    }
+    if(n===d.body)return path;
+  }
+}
+function blockOrigin(d,path) {
+  if(!Array.isArray(path) || !path.length || path.length>32)return;
+  let n=d.body;
+  for(let index of path) {
+    if(!Number.isSafeInteger(index) || index<0)return;
+    n=n.children[index];
+    if(!n)return;
+  }
+  let b=n.getBoundingClientRect();
+  if(b.width && b.height)return [b.left+d.defaultView.scrollX,b.top+d.defaultView.scrollY];
+}
 function frame(v,page) {
   let w=v._iframeWindow, d=w.document;
   if (page==null) {
-    let el=d.documentElement;
-    return {el, width:el.clientWidth,height:el.scrollHeight,
+    let el=d.documentElement, scale=Number(el.style.getPropertyValue("--scale")) || v.scale || 1;
+    return {el, width:el.clientWidth,height:el.scrollHeight,scale,
       point:(x,y)=>[x+w.scrollX,y+w.scrollY],
-      project:g=>[g.x,g.y,g.w,g.h], store:box=>box};
+      anchor([x,y]) {
+        let path=blockAt(d,x-w.scrollX,y-w.scrollY),origin=blockOrigin(d,path);
+        if(origin)return {path,dx:(x-origin[0])/scale,dy:(y-origin[1])/scale};
+      },
+      project(g) {
+        let a=g.anchor,origin=blockOrigin(d,a?.path);
+        let x=g.x*scale,y=g.y*scale;
+        if(origin && Number.isFinite(a.dx) && Number.isFinite(a.dy)) {
+          x=origin[0]+a.dx*scale;
+          y=origin[1]+a.dy*scale;
+        }
+        return [x,y,g.w*scale,g.h*scale];
+      },
+      store:box=>box.map(n=>n/scale)};
   }
   let pv=w.PDFViewerApplication.pdfViewer.getPageView(page);
   if (!pv?.viewport || !pv.div.clientWidth) return null;
@@ -94,7 +134,8 @@ async function insert(item,v,page,x,y,bytes) {
   await img.decode();
   let k=Math.min(1,320/img.naturalWidth,f.width/img.naturalWidth,f.height/img.naturalHeight);
   let w=img.naturalWidth*k,h=img.naturalHeight*k;
-  let box=f.store([clamp(left,0,f.width-w),clamp(top,0,f.height-h),w,h]);
+  let display=[clamp(left,0,f.width-w),clamp(top,0,f.height-h),w,h];
+  let box=f.store(display),anchor=f.anchor?.(display);
   let note=new Z.Item("note");
   note.libraryID=item.libraryID;
   if (item.parentID) note.parentID=item.parentID;
@@ -106,7 +147,7 @@ async function insert(item,v,page,x,y,bytes) {
     });
     note.setNote('<div data-schema-version="9"><p>PasteLayer · '+item.key+'</p><p><img data-attachment-key="'+file.key+'" width="320"></p></div>');
     await note.saveTx({skipSelect:true});
-    let g={version:1,note:note.key,image:file.key,page,x:box[0],y:box[1],w:box[2],h:box[3]};
+    let g={version:1,note:note.key,image:file.key,page,anchor,x:box[0],y:box[1],w:box[2],h:box[3]};
     return await Z.Annotations.saveFromJSON(item,{key:Z.Utilities.generateObjectKey(),type:"note",
       comment:"📎 PasteLayer",color:"#2ea8e5",pageLabel:page==null?"":String(page+1),
       sortIndex:order(g),position:position(g)});
@@ -188,6 +229,42 @@ function session(r,v) {
     }
     if(el) el.style.outline="2px solid #287bd4";
   }
+  // PDF.js clears page children during zoom. Reattach the decoded image in
+  // the same mutation checkpoint, before the browser paints the next frame.
+  let watchers=new Map(), legacyAnchors=new WeakMap();
+  function detach(el) {
+    watchers.get(el)?.observer.disconnect();
+    watchers.delete(el);
+    el.remove();
+  }
+  function attach(el,f,g) {
+    if(pdf && watchers.get(el)?.page!==f.el) {
+      watchers.get(el)?.observer.disconnect();
+      let page=f.el;
+      let observer=new w.MutationObserver(()=>{
+        if(!closed && !el.isConnected && page.isConnected && watchers.get(el)?.page===page)page.append(el);
+      });
+      observer.observe(page,Cu.cloneInto({childList:true},w));
+      watchers.set(el,{observer,page});
+    }
+    if(el.parentNode!==f.el)f.el.append(el);
+    if(pdf) {
+      let [x,y,b,h]=f.project(g);
+      // Percentages follow the page even between PDF.js rendering passes.
+      Object.assign(el.style,{left:x/f.width*100+"%",top:y/f.height*100+"%",
+        width:b/f.width*100+"%",height:h/f.height*100+"%"});
+    } else {
+      // Older notes only have document coordinates. Infer their nearby block
+      // when visible at 100%, without writing to the library during zoom.
+      if(!g.anchor && f.scale===1 && !legacyAnchors.has(el)) {
+        let x=g.x-w.scrollX,y=g.y-w.scrollY;
+        if(x>=0 && x<w.innerWidth && y>=0 && y<w.innerHeight)
+          legacyAnchors.set(el,f.anchor([g.x,g.y]));
+      }
+      g.anchor ??= legacyAnchors.get(el);
+      place(el,f.project(g));
+    }
+  }
   function make(rec) {
     let {a,g}=rec,el=create("div"),img=create("img"),del=create("button"),handle=create("div");
     el.style.cssText="all:initial;position:absolute;z-index:2147483600;cursor:move;user-select:none;touch-action:none;display:block;pointer-events:auto";
@@ -222,6 +299,7 @@ function session(r,v) {
       select(el);
       if(e.target.localName==='button') {removeRecord(a).catch(fail);return;}
       let f=frame(v,g.page);
+      if(!pdf)g.anchor ??= legacyAnchors.get(el);
       drag={el,id:e.pointerId,f,box:f.project(g),x:e.clientX,y:e.clientY,resize:e.target.dataset?.resize};
       if(e.isTrusted)el.setPointerCapture(e.pointerId);
     };
@@ -255,6 +333,7 @@ function session(r,v) {
       let {next,f}=drag;drag=null;
       if(!next)return;
       [g.x,g.y,g.w,g.h]=f.store(next);
+      if(!pdf)g.anchor=f.anchor(next);
       a.annotationPosition=JSON.stringify(position(g));
       a.annotationSortIndex=order(g);
       a.saveTx({skipSelect:true}).catch(fail);
@@ -268,19 +347,19 @@ function session(r,v) {
     let keep=new Set();
     for(let rec of records(item)) {
       let {a,g}=rec,f=frame(v,g.page);
-      if(!f)continue;
       keep.add(a.key);
+      if(!f)continue;
       let el=nodes.get(a.key);
       if(drag?.el===el && el)continue;
       if(!el || el.dataset.pos!==a.annotationPosition) {
         let was=el && selected===el;
-        el?.remove();el=make(rec);nodes.set(a.key,el);el.dataset.pos=a.annotationPosition;
+        if(el)detach(el);
+        el=make(rec);nodes.set(a.key,el);el.dataset.pos=a.annotationPosition;
         if(was)select(el);
       }
-      if(el.parentNode!==f.el) f.el.append(el);
-      place(el,f.project(g));
+      attach(el,f,g);
     }
-    for(let [id,n] of nodes)if(!keep.has(id)){if(selected===n)select(null);n.remove();nodes.delete(id);}
+    for(let [id,n] of nodes)if(!keep.has(id)){if(selected===n)select(null);detach(n);nodes.delete(id);}
   }
   function move(e) {
     let p=e.target.closest?.(".page[data-page-number]");
@@ -302,13 +381,28 @@ function session(r,v) {
       insert(item,v,...cursor,bytes).then(refresh).catch(fail);
     } catch(err){fail(err);}
   }
+  let zoomObserver,layoutObserver,contentObserver;
+  if(!pdf) {
+    zoomObserver=new w.MutationObserver(refresh);
+    zoomObserver.observe(d.documentElement,Cu.cloneInto({attributes:true,attributeFilter:["style"]},w));
+    layoutObserver=new w.ResizeObserver(refresh);
+    layoutObserver.observe(d.body);
+    // Reflow can move a paragraph without changing the body's total height.
+    // Our own overlays live outside body, so positioning them cannot retrigger this.
+    contentObserver=new w.MutationObserver(changes=>{
+      if(changes.some(c=>!c.target.closest?.("#annotation-overlay")))refresh();
+    });
+    contentObserver.observe(d.body,Cu.cloneInto({subtree:true,childList:true,
+      characterData:true,attributes:true,attributeFilter:["style","class","hidden","open"]},w));
+  }
   d.addEventListener("pointermove",move,true);
   d.addEventListener("pointerdown",down,true);
   w.addEventListener("keydown",key,true);
   outer.addEventListener("keydown",key,true);
   return {v,d,refresh,close(){
     closed=true;button.remove();
-    for(let el of nodes.values())el.remove();
+    zoomObserver?.disconnect();layoutObserver?.disconnect();contentObserver?.disconnect();
+    for(let el of nodes.values())detach(el);
     d.removeEventListener("pointermove",move,true);
     d.removeEventListener("pointerdown",down,true);
     w.removeEventListener("keydown",key,true);
