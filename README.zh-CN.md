@@ -4,7 +4,7 @@
 
 在 Zotero 里打开 PDF 或网页快照，就能直接把截图贴到页面上。你可以移动图片、单独调整宽高，也可以导出带图片的副本。
 
-[下载 PasteLayer 1.2.0](./PasteLayer.xpi?raw=true) · 已在 Windows 版 Zotero 10.0.11 上测试
+[下载 PasteLayer 1.2.1](./PasteLayer.xpi?raw=true) · 已在 Windows 版 Zotero 10.0.11 上测试
 
 ## 安装或升级
 

@@ -1,5 +1,7 @@
 var sessions = new Map(), timer, baseURI, lib;
 const Z = Zotero;
+const ownerKey = "__pasteLayer_ying123ww";
+let generation=0, active=false;
 const clamp = (x,a,b) => Math.max(a,Math.min(x,b));
 const lookup = (item,key) => Z.Items.getByLibraryAndKey(item.libraryID,key);
 const fail = e => {
@@ -213,6 +215,13 @@ function place(el,[x,y,w,h]) {
 
 function session(r,v) {
   let item=r._item, w=v._iframeWindow,d=w.document, outer=r._iframeWindow.document;
+  // Clean up legacy UI left by a hot upgrade. Never delete library items here.
+  for(let b of outer.querySelectorAll(".toolbar button[title='导出含粘贴图片的副本']"))
+    if(b.textContent==="导出图片版")b.remove();
+  for(let n of d.querySelectorAll("div[data-pos]")) {
+    if(!n.querySelector(":scope > button[title='删除图片']") || n.firstElementChild?.localName!=="img")continue;
+    try { if(JSON.parse(n.dataset.pos)?.pasteLayer?.version===1)n.remove(); } catch {}
+  }
   let pdf=r._type==="pdf", nodes=new Map(), cursor, selected, drag, closed=false;
   let create=(tag,doc=d)=>doc.createElementNS("http://www.w3.org/1999/xhtml",tag);
   let button=create("button",outer);
@@ -343,6 +352,7 @@ function session(r,v) {
     return el;
   }
   function refresh() {
+    if(closed || !active)return;
     if(!button.isConnected) outer.querySelector(".toolbar .end")?.prepend(button);
     let keep=new Set();
     for(let rec of records(item)) {
@@ -367,6 +377,7 @@ function session(r,v) {
   }
   function down(e) {if(!selected?.contains(e.target))select(null);}
   function key(e) {
+    if(closed || !active)return;
     if(!e.isTrusted || e.defaultPrevented || e.repeat || e.target.isContentEditable || e.target.closest?.("input,textarea,[contenteditable=true]"))return;
     if(selected && (e.key==="Delete" || e.key==="Backspace")) {
       e.preventDefault();e.stopPropagation();
@@ -400,17 +411,21 @@ function session(r,v) {
   w.addEventListener("keydown",key,true);
   outer.addEventListener("keydown",key,true);
   return {v,d,refresh,close(){
-    closed=true;button.remove();
+    if(closed)return;
+    closed=true;
+    // A replaced inner frame can be a dead object while the toolbar survives.
+    try{button.remove();}catch{}
+    try{outer.removeEventListener("keydown",key,true);}catch{}
     zoomObserver?.disconnect();layoutObserver?.disconnect();contentObserver?.disconnect();
     for(let el of nodes.values())detach(el);
     d.removeEventListener("pointermove",move,true);
     d.removeEventListener("pointerdown",down,true);
     w.removeEventListener("keydown",key,true);
-    outer.removeEventListener("keydown",key,true);
   }};
 }
 
 function scan() {
+  if(!active)return;
   let readers=Z.Reader._readers;
   for(let [r,s] of sessions)if(!readers.includes(r) || s.v!==r._internalReader?._primaryView || s.d!==s.v._iframeWindow?.document){
     sessions.delete(r);try{s.close()}catch{}
@@ -419,20 +434,34 @@ function scan() {
     if(!["pdf","snapshot"].includes(r._type))continue;
     let v=r._internalReader?._primaryView;
     if(!v?._iframeWindow?.document.body)continue;
-    if(!sessions.has(r))sessions.set(r,session(r,v));
+    if(!sessions.has(r)) {
+      let d=v._iframeWindow.document;
+      if([...sessions.values()].some(s=>s.d===d))continue;
+      sessions.set(r,session(r,v));
+    }
     sessions.get(r).refresh();
   }catch(e){Z.logError(e)}
 }
 async function startup({rootURI}) {
+  shutdown();
+  let token=generation;
+  // Zotero may construct a new plugin sandbox while reader tabs stay open.
+  try{Z[ownerKey]?.stop();}catch{}
+  Z[ownerKey]={stop:shutdown};
   baseURI=rootURI;
   await Z.initializationPromise;
+  if(token!==generation)return;
+  active=true;
   timer=setInterval(scan,500);
   scan();
 }
 function shutdown() {
+  generation++;
+  active=false;
+  if(Z[ownerKey]?.stop===shutdown)delete Z[ownerKey];
   clearInterval(timer);
   for(let s of sessions.values())try{s.close()}catch{}
   sessions.clear();
 }
 function install(){}
-function uninstall(){}
+function uninstall(){shutdown();}

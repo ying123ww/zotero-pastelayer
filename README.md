@@ -4,7 +4,7 @@
 
 Paste a screenshot directly onto a PDF or a saved web page in Zotero. You can move it, stretch it, and export a copy with the image in place.
 
-[Download PasteLayer 1.2.0](./PasteLayer.xpi?raw=true) · Tested on Windows with Zotero 10.0.11
+[Download PasteLayer 1.2.1](./PasteLayer.xpi?raw=true) · Tested on Windows with Zotero 10.0.11
 
 ## Install or update
 
